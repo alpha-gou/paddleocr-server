@@ -172,6 +172,8 @@ python main.py
 | `MEMORY_LIMIT` | `8G` | Docker 内存资源限制 |
 | `OMP_NUM_THREADS` | `4` | PaddlePaddle OpenMP 线程数，建议设为 CPU 物理核数 |
 | `PDF_RENDER_DPI` | `150` | PDF 渲染 DPI（150=平衡，200=高质量，100=快速） |
+| `IMAGE_STORAGE_DIR` | `/app/storage/images` | 图片存储目录（容器内路径） |
+| `IMAGE_TTL_SECONDS` | `3600` | 图片保留时间（秒），超时后自动清理 |
 
 ### 配置步骤
 
@@ -303,6 +305,76 @@ curl http://localhost:8080/status/550e8400-e29b-41d4-a716-446655440000
 |----------|------|
 | `healthy` | 服务正常，vLLM 可达 |
 | `degraded` | 服务运行中，但 vLLM 不可达 |
+
+---
+
+### 4. 下载文件
+
+`GET /download/{task_id}/{filename}`
+
+下载 OCR 处理过程中生成的文件。
+
+**支持的文件类型**：
+
+| 文件名 | 说明 |
+|--------|------|
+| `result.zip` | **完整打包下载**（包含 markdown、json、所有图片） |
+| `img_in_image_box_xxx.jpg` | 单个检测到的图像区域 |
+
+**路径参数**：
+
+| 参数 | 说明 |
+|------|------|
+| `task_id` | 任务 ID（由 `/parse` 返回） |
+| `filename` | 文件名（图片名或 `result.zip`） |
+
+#### 4.1 下载 ZIP 包（推荐）
+
+ZIP 包包含所有内容，解压后 markdown 可直接引用图片：
+
+```bash
+# 下载完整结果包
+curl -o result.zip http://localhost:8080/download/{task_id}/result.zip
+
+# 解压
+unzip result.zip -d ocr_result
+
+# 目录结构：
+# ocr_result/
+# ├── result.md      # 合并的 markdown 文档
+# ├── result.json    # 结构化 JSON 数据
+# └── imgs/          # 所有检测到的图片
+#     ├── img_in_image_box_001.jpg
+#     ├── img_in_image_box_002.jpg
+#     └── ...
+```
+
+**Markdown 中使用相对路径引用图片**：
+```markdown
+<div style="text-align: center;">
+<img src="imgs/img_in_image_box_001.jpg" alt="Image" width="50%" />
+</div>
+```
+
+#### 4.2 下载单个图片
+
+```bash
+# 假设 markdown 中包含：<img src="/download/abc123/img_in_image_box_001.jpg" />
+# 下载该图片：
+curl -O http://localhost:8080/download/abc123/img_in_image_box_001.jpg
+```
+
+**注意**：文件默认保留 1 小时（`IMAGE_TTL_SECONDS=3600`），超时后自动清理。
+
+### 文件存储说明
+
+| 特性 | 说明 |
+|------|------|
+| **存储位置** | Docker 卷 `image-storage`（容器重启后保留） |
+| **保留时间** | 默认 1 小时，可通过 `IMAGE_TTL_SECONDS` 调整 |
+| **自动清理** | 后台任务每 30 分钟检查一次，删除过期文件 |
+| **ZIP 包内容** | `result.md` + `result.json` + `imgs/` 目录 |
+| **图片引用** | ZIP 内使用相对路径，解压后 markdown 可直接显示图片 |
 
 ---
 

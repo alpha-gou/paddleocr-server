@@ -27,6 +27,9 @@ services:
       # CPU 线程数配置
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
       - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+    volumes:
+      # 图片存储目录（可选：容器重启后保留图片）
+      - image-storage:/app/storage/images
     deploy:
       resources:
         limits:
@@ -67,6 +70,11 @@ services:
   #     - ocr-network
 
 # ---------- 持久化卷 ----------
+volumes:
+  # 图片存储卷（可选：容器重启后保留图片）
+  image-storage:
+    driver: local
+
 # volumes:
 #   redis-data:
 #     driver: local
