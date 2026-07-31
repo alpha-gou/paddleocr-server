@@ -1,0 +1,77 @@
+version: "3.9"
+
+# ============================================
+# PaddleOCR-VL Service - Docker Compose
+# ============================================
+# 使用：docker compose up -d
+# 停止：docker compose down
+# 查看日志：docker compose logs -f ocr-service
+# ============================================
+# 所有配置请统一在 .env 文件中修改
+# ============================================
+
+services:
+  # ---------- OCR 主服务 ----------
+  ocr-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${IMAGE_NAME:-paddleocr-vl-service}
+    container_name: ${CONTAINER_NAME:-paddleocr-vl-service}
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${PORT:-8080}:${PORT:-8080}"
+    env_file:
+      - .env
+    environment:
+      # CPU 线程数配置
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+      - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+    deploy:
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT:-4.0}"
+          memory: "${MEMORY_LIMIT:-8G}"
+        reservations:
+          cpus: "${CPU_RESERVE:-2.0}"
+          memory: "${MEMORY_RESERVE:-4G}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${PORT:-8080}/health"]
+      interval: ${HEALTHCHECK_INTERVAL:-30s}
+      timeout: ${HEALTHCHECK_TIMEOUT:-5s}
+      retries: ${HEALTHCHECK_RETRIES:-3}
+      start_period: ${HEALTHCHECK_START_PERIOD:-120s}
+    networks:
+      - ocr-network
+    depends_on: []
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # ---------- Redis (任务状态持久化) ----------
+  # 如需启用，取消注释，并在 .env 中配置 REDIS_URL
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: ${REDIS_CONTAINER_NAME:-ocr-redis}
+  #   restart: unless-stopped
+  #   ports:
+  #     - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+  #   volumes:
+  #     - redis-data:/data
+  #   command: redis-server --maxmemory ${REDIS_MAXMEMORY:-512mb} --maxmemory-policy allkeys-lru
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: ${REDIS_HEALTHCHECK_INTERVAL:-10s}
+  #     timeout: ${REDIS_HEALTHCHECK_TIMEOUT:-3s}
+  #     retries: ${REDIS_HEALTHCHECK_RETRIES:-3}
+  #   networks:
+  #     - ocr-network
+
+# ---------- 持久化卷 ----------
+# volumes:
+#   redis-data:
+#     driver: local
+
+# ---------- 网络 ----------
+networks:
+  ocr-network:
+    driver: bridge
