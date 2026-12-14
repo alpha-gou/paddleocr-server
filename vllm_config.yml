@@ -1,0 +1,14 @@
+# vLLM 服务端参数（paddleocr genai_server --backend_config 挂载使用）
+# 文档: PaddleOCR-VL 官方「3.3.1 服务端参数调整」
+#
+# gpu-memory-utilization: vLLM 圈占的显存比例（含模型权重 + KV cache 池）。
+#   L20 48GB × 0.5 = 24GB（权重 ~2GB + KV cache ~20GB），即 paddlex 官方 vllm 后端默认值。
+#   共卡的版面分析每个 OCR 容器仅占 ~1GB，余量充足；KV cache 从 8GB 提到 ~20GB
+#   可支撑更高的并发序列数（多任务吞吐的前置条件）。
+# max-num-seqs: 单批最大并发序列数。每页约 15 个区域请求并发，
+#   128 可容纳多任务并发（MAX_CONCURRENT_TASKS=8 × 15 区域 = 120）。
+# 【2026-09-21 恢复原始基线】max-num-batched-tokens 的 16384 试验值已移除，
+#   回到包装器默认 131072（与 09-20 25.2分钟基线一致）。
+#   反拥塞假设待基线对齐后再单独 A/B 验证。
+gpu-memory-utilization: 0.5
+max-num-seqs: 128

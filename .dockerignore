@@ -1,0 +1,41 @@
+# ===== 敏感文件：绝不进入构建上下文 =====
+.env
+
+# ===== 版本控制 =====
+.git
+.gitignore
+
+# ===== 文档与编排（镜像内不需要）=====
+README.md
+LICENSE
+docker-compose.yml
+.env.example
+
+# ===== Python 产物 =====
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ===== 日志与运行时产物 =====
+*.log
+storage/
+model_cache/
+*.zip
+
+# ===== 测试样本 / 实验区 / 反馈（镜像内不需要，避免 ~200MB 进构建上下文）=====
+tmp/
+debug/
+official_output/
+实验反馈/
+1209debug.pdf
+*.pdf
+
+# ===== 本地 AI 工具配置 / 部署备份 =====
+.claude/
+*.bak-*
+
+# ===== IDE / 操作系统 =====
+.idea/
+.vscode/
+.DS_Store

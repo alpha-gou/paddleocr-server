@@ -1,0 +1,58 @@
+# ===== 敏感配置（含真实 API Key / 服务地址，严禁入库）=====
+.env
+# 配置模板保留入库（其中只应有占位值，不得填真实密钥）
+!.env.example
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# ===== 日志 =====
+*.log
+logs/
+
+# ===== 运行时产物（结果文件 / 模型缓存 / 下载的 ZIP）=====
+storage/
+model_cache/
+*.zip
+
+# ===== 测试与覆盖率 =====
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== vl-router（运行时配置含远程 API Key，严禁入库；模板见 vl-router/config.example.yml）=====
+vl-router/conf/
+
+# ===== 运行时临时区（测试 PDF / 裁剪图 / 实验输出 / docker inspect 快照，含敏感 env  dump）=====
+tmp/
+
+# ===== 官方服务对照输出（回归基准产物，体积大且可重新生成）=====
+official_output/
+
+# ===== 调试用大 PDF（问题复现样本，不入库）=====
+1209debug.pdf
+
+# ===== 本地 AI 工具配置 =====
+.claude/
+
+# ===== 部署备份（.env.bak-* 含真实密钥，严禁入库）=====
+*.bak-*

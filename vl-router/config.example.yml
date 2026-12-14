@@ -1,0 +1,72 @@
+# vl-router 配置模板
+# ------------------------------------------------------------------
+# 实际运行配置为 vl-router/conf/vl-router.yml（deploy.sh 首次启用 VL_ROUTER=1
+# 时依据 .env 自动生成，之后部署不再覆盖）。该文件是运行时唯一事实来源：
+# 直接编辑即可热加载（5 秒内生效，无需重启任何容器；配置以目录挂载，
+# 编辑器"写临时文件+改名"的保存方式也能被感知）。
+#
+# 三种模式（由配置段的存在性自动决定）：
+#   local + remotes  → 本地优先 + 水位溢出扩容（推荐）
+#   仅 local         → 纯本地直通（与不启用 router 行为一致，开销 ~1ms/请求）
+#   仅 remotes       → 纯远程（对应旧的 .env 直连 PAI-EAS 形态）
+#
+# 注意：本文件含远程 API Key，权限应为 600，且已加入 .gitignore。
+
+# 监听地址/端口（修改这两项需重启 router 容器；其余全部热生效）
+server:
+  bind: 0.0.0.0        # router 自身无鉴权且持有远程密钥，暴露范围务必可信
+  port: 8119
+
+# 客户端统一使用的模型名（paddlex 的 VL_REC_MODEL_NAME 应与之一致）。
+# 缺省 = local.model_name；路由到 model_name 不同的后端时自动改写请求体。
+# client_model_name: PaddleOCR-VL-1.6-0.9B
+
+# 本地 vLLM（删除整段 = 纯远程模式）
+local:
+  url: http://127.0.0.1:8118/v1
+  model_name: PaddleOCR-VL-1.6-0.9B
+  # api_key: ""        # 本地默认无鉴权
+
+# 远程 vLLM 后端（空列表 = 纯本地模式；支持多个，溢出时选窗口余量最大者）
+remotes: []
+# remotes:
+#   - name: eas-wlcb                    # 唯一名字（AIMD 窗口状态按 name+url 保持）
+#     url: http://<host>.pai-eas.aliyuncs.com/api/predict/<service>/v1
+#     model_name: PaddleOCR-VL-1.6      # 远程实际注册名，转发时自动改写
+#     api_key: <token>                  # 转发到该后端时注入 Authorization 头
+#     window_seed: 32                   # AIMD 窗口初值；EAS 扩容后可调大加速收敛
+#                                       #（经验值 ≈ 实例数 × 64，AIMD 会继续微调）
+#     enabled: true                     # 单条摘除开关（灰度/排障时置 false）
+
+routing:
+  # 本地水位滞回（对比 vLLM /metrics 的 running+waiting；本地 max-num-seqs=128）
+  local_low_water: 70       # load < 70  → 恢复本地优先
+  local_high_water: 100     # load > 100 → 溢出到远程；70~100 之间维持原状态
+  # 远程 AIMD 并发窗口（远程扩容自动上探、缩容/限流自动收缩，无需人工调比例）
+  window_min: 8
+  window_max: 512
+  aimd_target_p95_ms: 800   # p95 ≤ 目标 → 窗口 +aimd_add_step
+  aimd_interval_s: 10       # p95 > 目标×1.5 或出现 429/5xx/超时 → 窗口 ×0.5
+  aimd_add_step: 16
+  # 转发超时（OCR 长表格/公式生成可达数十秒，留足余量）
+  request_timeout_s: 600
+  # 远程窗口全满时新请求是否仍回本地排队（true 推荐：vLLM 内部排队更高效）
+  fallback_to_local: true
+
+  # --- 主动分流（ESC 自适应爬山）---
+  # 与水位溢出的关系：溢出是"本地满了才外排"的兜底层；分流是"忙碌时常态分走
+  # 一部分"的主动层。分流的收益通道：①远程净增 VLM 算力（不同文档/冷缓存时）
+  # ②本地 GPU 给版面分析腾 SM（共用 L20）。份额不固定——以 OCR 真实吞吐
+  # (pages/s) 为目标函数 P&O 爬山自动寻优：EAS 扩容(p95骤降)触发 boost 上探，
+  # 远程劣化触发延迟护栏收缩，同文档高缓存等"分流无益"场景自动回落至 0。
+  # 路由用内容哈希阈值（crc32(body)%1000 < share×10）：同一裁剪图恒定同一
+  # 引擎，两侧 prefix cache 均保持完整；份额爬升时哈希带单调扩张不作废缓存。
+  split_mode: off           # off = 仅水位溢出（旧行为）| auto = ESC 主动分流
+  share_max: 60             # 份额上限 %（远程容量≈0.6×本地时理论最优≈37）
+  share_step: 5             # P&O 步长（百分点）
+  esc_period_s: 120         # 爬山评估周期（长周期平均掉内容密度噪声）
+  esc_epsilon: 0.15         # 吞吐改善判定阈值（实测噪声±30%，过小会盲爬）
+  split_min_tasks: 2        # 硬门控：OCR 活跃任务数低于此值 → share 强制 0（保单任务速度）
+  split_min_local_load: 48  # 忙碌门控：本地负载EWMA低于此值 → share 强制 0（本地没满时分流纯亏）
+  split_latency_guard: 2.0  # 远程p95 > 本地p95×该倍数 → share 砍 10pp 并反向
+  ocr_health_url: http://127.0.0.1:18806/health   # ESC 目标函数数据源（OCR /health 的 scheduler.pages_done/active_tasks）

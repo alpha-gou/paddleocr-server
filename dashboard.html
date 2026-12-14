@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>PaddleOCR-VL 任务监控看板</title>
+<style>
+:root{
+  --bg:#0f1420; --panel:#171e2e; --panel2:#1d2639; --border:#2a3550;
+  --text:#dbe4f5; --muted:#8494b0; --accent:#4f8cff;
+  --green:#34d399; --red:#f87171; --yellow:#fbbf24; --blue:#60a5fa; --gray:#94a3b8;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding-bottom:48px}
+a{color:var(--accent);text-decoration:none}
+button,select,input{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 9px;font-size:13px;font-family:inherit}
+button{cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:default}
+
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:50}
+header h1{font-size:16px;margin-right:auto;white-space:nowrap}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.controls label{color:var(--muted);font-size:12.5px;display:flex;align-items:center;gap:4px;cursor:pointer}
+#api-key{width:160px}
+#banner{display:none;padding:9px 20px;background:rgba(248,113,113,.12);color:var(--red);border-bottom:1px solid var(--border);font-size:13px}
+
+.healthbar{display:flex;gap:16px;flex-wrap:wrap;align-items:center;padding:8px 20px;background:var(--panel);border-bottom:1px solid var(--border);color:var(--muted);font-size:12.5px}
+.healthbar .spacer{margin-left:auto}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:baseline}
+.dot.ok{background:var(--green);box-shadow:0 0 6px rgba(52,211,153,.6)}
+.dot.bad{background:var(--red);box-shadow:0 0 6px rgba(248,113,113,.6)}
+.dot.off{background:var(--gray)}
+
+main{padding:18px 20px;max-width:1440px;margin:0 auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:13px 16px}
+.card .lbl{color:var(--muted);font-size:12.5px;margin-bottom:2px}
+.card .num{font-size:30px;font-weight:700;line-height:1.2}
+.card .sub{color:var(--muted);font-size:12px;margin-top:3px}
+.card.warn .num{color:var(--yellow)} .card.blue .num{color:var(--blue)}
+.card.green .num{color:var(--green)} .card.red .num{color:var(--red)}
+
+.live{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
+@media(max-width:960px){.live{grid-template-columns:1fr}}
+#live-proc,#live-queue{max-height:360px;overflow-y:auto}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:13px 16px}
+.panel h2{font-size:14px;margin-bottom:8px}
+.panel h2 .cnt{color:var(--muted);font-weight:400;font-size:12.5px}
+.live-item{padding:9px 0;border-top:1px solid var(--border)}
+.live-item:first-of-type{border-top:none}
+.row1{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:5px}
+.fname{font-weight:600;word-break:break-all}
+.tid{color:var(--muted);font-family:ui-monospace,Consolas,Menlo,monospace;font-size:12px}
+.meta{color:var(--muted);font-size:12px;display:flex;gap:14px;flex-wrap:wrap;margin-top:4px}
+.pbar{height:9px;background:var(--panel2);border-radius:5px;overflow:hidden;flex:1;min-width:130px}
+.pfill{display:block;height:100%;background:linear-gradient(90deg,#3b82f6,#60a5fa);border-radius:5px;transition:width .8s}
+.pfill.striped{background-image:linear-gradient(45deg,rgba(255,255,255,.16) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.16) 50%,rgba(255,255,255,.16) 75%,transparent 75%);background-size:20px 20px;animation:stripe 1s linear infinite}
+@keyframes stripe{to{background-position:20px 0}}
+.empty{color:var(--muted);padding:16px 0;text-align:center;font-size:13px}
+
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.toolbar .info{color:var(--muted);font-size:12.5px;margin-left:auto}
+#search{width:230px}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);font-size:13px;vertical-align:middle;white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px}
+td.wrapcell{white-space:normal;word-break:break-all;max-width:280px}
+tr:hover td{background:rgba(79,140,255,.05)}
+.badge{display:inline-block;padding:2px 10px;border-radius:20px;font-size:12px;white-space:nowrap}
+.badge.queued{background:rgba(148,163,184,.15);color:var(--gray)}
+.badge.processing{background:rgba(96,165,250,.16);color:var(--blue)}
+.badge.completed{background:rgba(52,211,153,.14);color:var(--green)}
+.badge.failed{background:rgba(248,113,113,.14);color:var(--red)}
+.badge.unknown{background:rgba(148,163,184,.1);color:var(--muted)}
+.minibar{display:inline-block;width:100px;height:8px;background:var(--panel2);border-radius:4px;overflow:hidden;vertical-align:middle;margin-right:7px}
+.actions button{padding:3px 9px;font-size:12px;margin-right:5px}
+.pager{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:12px;color:var(--muted);font-size:13px}
+
+.modal-mask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100}
+.modal{position:fixed;top:5%;left:50%;transform:translateX(-50%);width:min(780px,94vw);max-height:90vh;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;z-index:101;display:none}
+.modal h2{font-size:15px;margin-bottom:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.modal .close{margin-left:auto;cursor:pointer;background:none;border:none;color:var(--muted);font-size:19px;line-height:1}
+.modal .close:hover{color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px 14px;margin-bottom:14px}
+.kv{background:var(--panel2);border-radius:8px;padding:8px 11px}
+.kv .k{color:var(--muted);font-size:11.5px;margin-bottom:1px}
+.kv .v{font-size:13.5px;word-break:break-all}
+pre{background:#0b0f18;border:1px solid var(--border);border-radius:8px;padding:12px;font-size:12px;overflow:auto;max-height:320px;margin-top:8px}
+.errbox{background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.35);color:var(--red);padding:9px 12px;border-radius:8px;margin-bottom:12px;word-break:break-all;font-size:13px}
+details summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>📄 PaddleOCR-VL 任务监控看板</h1>
+  <div class="controls">
+    <input type="password" id="api-key" placeholder="API Key（启用鉴权时填写）" autocomplete="off">
+    <label><input type="checkbox" id="auto-refresh" checked> 自动刷新</label>
+    <select id="interval-sel" title="刷新间隔">
+      <option value="2">2s</option>
+      <option value="4" selected>4s</option>
+      <option value="10">10s</option>
+      <option value="30">30s</option>
+    </select>
+    <button id="refresh-btn" title="立即刷新">⟳ 刷新</button>
+    <a href="/docs" target="_blank" title="Swagger API 文档">API</a>
+  </div>
+</header>
+<div id="banner"></div>
+<div class="healthbar" id="healthbar"><span><span class="dot off"></span>正在获取服务状态…</span></div>
+
+<main>
+  <section class="cards" id="cards"></section>
+
+  <section class="live">
+    <div class="panel">
+      <h2>⚙️ 处理中任务 <span class="cnt" id="proc-cnt"></span></h2>
+      <div id="live-proc"><div class="empty">加载中…</div></div>
+    </div>
+    <div class="panel">
+      <h2>⏳ 排队中任务 <span class="cnt" id="queue-cnt"></span></h2>
+      <div id="live-queue"><div class="empty">加载中…</div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="pipeline-panel" style="margin-bottom:16px">
+    <h2>🔬 流水线积压（各环节实时水位）</h2>
+    <div id="pipeline-body"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>🗂️ 任务列表</h2>
+    <div class="toolbar">
+      <select id="status-filter">
+        <option value="all">全部状态</option>
+        <option value="queued">排队中</option>
+        <option value="processing">处理中</option>
+        <option value="completed">已完成</option>
+        <option value="pending_dl">已完成-未下载</option>
+        <option value="failed">失败</option>
+      </select>
+      <input id="search" placeholder="搜索 task_id / 文件名…" autocomplete="off">
+      <span class="info" id="table-info"></span>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>任务 ID</th><th>文件名</th><th>大小</th><th>页数</th><th>状态</th>
+          <th>进度 / 下载</th><th>创建时间</th><th>文件过期</th><th>操作</th>
+        </tr></thead>
+        <tbody id="tbody"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button id="pg-prev">← 上一页</button>
+      <span id="pg-cur">1 / 1</span>
+      <button id="pg-next">下一页 →</button>
+    </div>
+  </section>
+</main>
+
+<div class="modal-mask" id="modal-mask"></div>
+<div class="modal" id="modal">
+  <h2 id="modal-title">任务详情<button class="close" id="modal-close" title="关闭">✕</button></h2>
+  <div id="modal-body"></div>
+</div>
+
+<script>
+'use strict';
+const LS_KEY = 'ocr_dashboard_api_key';
+const PAGE_SIZE = 20;
+const LIVE_LIST_MAX = 8;          // 排队面板最多渲染条数，其余折叠为提示行（完整清单见任务列表表格）
+const ROUTER_STATS_PORT = 8119;   // vl-router 端口（deploy.sh ROUTER_PORT 默认值），浏览器直连读取 /stats
+const STATUS_TEXT = {queued:'排队中',processing:'处理中',completed:'已完成',failed:'失败',unknown:'未知'};
+
+const S = {
+  tasks: [], total: 0, counts: null, concurrency: null, retention: null,
+  health: null, filter: 'all', search: '', page: 0,
+  auto: true, interval: 4000,
+  modalId: null, modalData: null,
+  lastOk: null,
+  router: {data:null, prev:null},  // vl-router /stats 最新采样 + 上次 forwarded 快照（窗口差分用）
+};
+
+const $ = s => document.querySelector(s);
+
+/* ---------- 工具函数 ---------- */
+function nv(x,d){ return (x==null) ? d : x; }  // null/undefined 取默认值（等价 ??，兼容旧浏览器）
+function esc(x){ return String(nv(x,'')).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function trunc(s,n){ s=String(nv(s,'')); return s.length>n ? s.slice(0,n-1)+'…' : s; }
+function fmtBytes(n){ if(n==null) return '-'; if(n<1024) return n+' B'; if(n<1048576) return (n/1024).toFixed(1)+' KB'; if(n<1073741824) return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
+function fmtLocal(iso){ if(!iso) return '-'; const d=new Date(iso); return isNaN(d) ? '-' : d.toLocaleString('zh-CN',{hour12:false}); }
+function relTime(iso){
+  if(!iso) return '-';
+  const t=new Date(iso).getTime(); if(isNaN(t)) return '-';
+  const s=(Date.now()-t)/1000, a=Math.abs(s);
+  const f = a<60 ? `${Math.round(a)} 秒`
+    : a<3600 ? `${Math.floor(a/60)} 分 ${Math.round(a%60)} 秒`
+    : a<86400 ? `${Math.floor(a/3600)} 小时 ${Math.floor(a%3600/60)} 分`
+    : `${Math.floor(a/86400)} 天 ${Math.floor(a%86400/3600)} 小时`;
+  return s>=0 ? `${f}前` : `${f}后`;
+}
+function durSec(sec){
+  if(sec==null||isNaN(sec)||sec<0) return '-';
+  sec=Math.floor(sec);
+  const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
+  return h>0 ? `${h}h ${m}m ${s}s` : m>0 ? `${m}m ${s}s` : `${s}s`;
+}
+function shortId(id){ return id ? String(id).slice(0,8) : '-'; }
+function elapsedSince(iso){ if(!iso) return null; const t=new Date(iso).getTime(); return isNaN(t) ? null : (Date.now()-t)/1000; }
+
+/* ---------- API ---------- */
+function headers(){ const h={}; const k=$('#api-key').value.trim(); if(k) h['X-API-Key']=k; return h; }
+async function apiGet(path){
+  const r = await fetch(path, {headers: headers()});
+  if(r.status===403 || r.status===401){ const e=new Error('unauthorized'); e.auth=true; throw e; }
+  if(!r.ok){ const e=new Error('HTTP '+r.status); e.status=r.status; throw e; }
+  return r.json();
+}
+function banner(msg){
+  const b=$('#banner');
+  if(!msg){ b.style.display='none'; return; }
+  b.textContent=msg; b.style.display='block';
+}
+
+async function pollTasks(){
+  const data = await apiGet('/tasks?limit=200&offset=0');
+  S.tasks = data.tasks || [];
+  S.total = data.total || 0;
+  S.counts = data.counts || null;
+  S.concurrency = data.concurrency || null;
+  S.retention = data.retention_policy || null;
+  S.lastOk = new Date();
+}
+async function pollHealth(){
+  try{ S.health = await apiGet('/health'); }catch(e){ S.health = null; }
+  await pollRouter();
+  renderHealth();
+  renderCards();
+  renderPipeline();
+}
+
+/* ---------- vl-router 流量占比（浏览器直连 router /stats，不经过 OCR 后端） ---------- */
+function fwTotals(d){
+  // 本地 + 全部启用远程的累计 forwarded 求和（窗口差分用）
+  let r=0; const rem=(d&&d.remotes)||{};
+  for(const n in rem){ const x=rem[n]; if(x && x.enabled!==false) r+=x.forwarded||0; }
+  return {r, l:(d&&d.local&&d.local.forwarded)||0};
+}
+async function pollRouter(){
+  // 同源经 OCR 后端代理读取 router /stats（浏览器无需也不应直连 router 端口）
+  let d=null;
+  try{
+    const resp=await apiGet('/router-stats');
+    if(resp&&resp.available) d=resp.stats;
+  }catch(e){}
+  S.router.prev = (d&&S.router.data) ? fwTotals(S.router.data) : null;
+  S.router.data = d;
+}
+function routerAnyRemoteEnabled(d){
+  // vl-router.yml 中是否有已启用的远程后端（remotes[].enabled，热加载 5s 生效）
+  const rem=(d&&d.remotes)||{};
+  for(const n in rem){ if(rem[n]&&rem[n].enabled!==false) return true; }
+  return false;
+}
+function routerShare(){
+  const d=S.router.data; if(!d) return null;
+  const cur=fwTotals(d);
+  let rIn=0; const rem=d.remotes||{};
+  for(const n in rem){ const x=rem[n]; if(x && x.enabled!==false) rIn+=x.inflight||0; }
+  const lIn=(d.local&&d.local.inflight)||0;
+  // 最近窗口占比：两次采样间 forwarded 增量之比（router 重启计数回绕时弃用）
+  let win=null; const p=S.router.prev;
+  if(p){ const dr=cur.r-p.r, dl=cur.l-p.l; if(dr>=0&&dl>=0&&dr+dl>0) win=dr*100/(dr+dl); }
+  const inst=(rIn+lIn)>0 ? rIn*100/(rIn+lIn) : null;   // 瞬时在飞占比
+  const cum=(cur.r+cur.l)>0 ? cur.r*100/(cur.r+cur.l) : null;  // 启动以来累计占比
+  return {win,inst,cum,rIn,lIn,mode:d.mode||''};
+}
+function routerTitle(){
+  const d=S.router.data; if(!d) return '';
+  const parts=[`模式: ${d.mode||'-'}`];
+  const c=d.counts||{};
+  for(const k in c) parts.push(`${k}: ${c[k]}`);
+  const rem=d.remotes||{};
+  for(const n in rem){ const r=rem[n]||{};
+    parts.push(`远程[${n}]: AIMD窗口 ${r.window}, 在飞 ${r.inflight}, 累计 ${r.forwarded}, 失败 ${r.failed}, p95 ${r.p95_ms==null?'-':r.p95_ms+'ms'}`); }
+  const l=d.local||{};
+  if(l.configured!==false) parts.push(`本地: running ${l.running}, waiting ${l.waiting}, 在飞 ${l.inflight}, 累计 ${l.forwarded}, p95 ${l.p95_ms==null?'-':l.p95_ms+'ms'}`);
+  return parts.join('\n');
+}
+function renderPipeline(){
+  const el=$('#pipeline-body'); if(!el) return;
+  const p=S.health&&S.health.pipeline;
+  if(!p){ el.innerHTML='<div class="empty">暂无数据</div>'; return; }
+  const sch=(S.health&&S.health.scheduler)||{};
+  const s=(x,d)=> (x==null? (d===undefined?'-':d) : x);
+  const pd=p.pending||{}, bf=p.buffer||{};
+  const q1=p.q1_unrendered!=null?p.q1_unrendered:0;
+  const q2=pd.pages||0;
+  const q3=bf.pages||0;
+  const q4=p.q4_vlm_inflight!=null?p.q4_vlm_inflight:0;
+  const inv=sch.inflight_pages!=null?sch.inflight_pages:0;
+  const invMb=sch.inflight_bytes_mb!=null?sch.inflight_bytes_mb:0;
+  const budMb=sch.memory_budget_mb||0;
+  const pct=budMb>0?Math.round(100*invMb/budMb):0;
+  const budCls=pct>90?'red':pct>70?'yellow':'green';
+  const q3Cls=q3>60?'warn':q3>0?'blue':'';
+  const q4Cls=q4>0?'green':'';
+  const card=(lbl,num,unit,sub,cls,tip)=>'<div class="card '+(cls||'')+'" style="padding:8px 12px;min-width:0" title="'+esc(tip||'')+'">'+
+    '<div class="lbl" style="font-size:11.5px">'+lbl+'</div>'+
+    '<div class="num" style="font-size:22px">'+num+'<span style="font-size:11px;font-weight:400;color:var(--muted);margin-left:3px">'+unit+'</span></div>'+
+    (sub?'<div class="sub" style="font-size:11px">'+sub+'</div>':'')+
+    '</div>';
+  var html='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px">';
+  html+=card('总库存', invMb+'<span style="font-size:11px;font-weight:400;color:var(--muted)">/'+budMb+'MB</span>', '', inv+'页 · '+pct+'%', budCls, '字节预算使用率（全链路唯一库存闸）');
+  html+=card('Q1 待渲染', q1, '页', '', '', '所有活跃任务中尚未开始渲染的页数总和');
+  html+=card('Q2 待版面', q2, '页', '', '', '已渲染已派发，等待版面级处理');
+  html+=card('Q3 待VLM', q3, '页', q3>0?('最老 '+s(bf.oldest_s,0)+'s'):'', q3Cls, '版面+裁剪完成，等待VLM worker消费');
+  html+=card('Q4 VLM在飞', q4, '个', '', q4Cls, '客户端已发出未返回的VLM请求数');
+  html+='</div>';
+  el.innerHTML=html;
+}
+function vllmTargetInfo(){
+  // 直连模式（无 router）时，从 /health 拿运行中服务实际指向的 vLLM 目标；
+  // 目标端口 = router 端口时说明 OCR 服务已接入 vl-router
+  const u=(S.health&&S.health.checks&&S.health.checks.vllm)?(S.health.checks.vllm.url||''):'';
+  let host=''; try{ host=new URL(u).host; }catch(e){ host=u; }
+  const isLocal=/^(localhost|127\.|host\.docker\.internal|\[::1\])/.test(host);
+  const viaRouter=host.endsWith(':'+ROUTER_STATS_PORT);
+  return {url:u,host,isLocal,viaRouter};
+}
+
+/* ---------- 渲染 ---------- */
+/* ---------- 流水线积压瀑布（数据源：/health 的 pipeline 字段，2s 轮询） ---------- */
+function vllmTargetInfo(){
+  // 直连模式（无 router）时，从 /health 拿运行中服务实际指向的 vLLM 目标；
+  // 目标端口 = router 端口时说明 OCR 服务已接入 vl-router
+  const u=(S.health&&S.health.checks&&S.health.checks.vllm)?(S.health.checks.vllm.url||''):'';
+  let host=''; try{ host=new URL(u).host; }catch(e){ host=u; }
+  const isLocal=/^(localhost|127\.|host\.docker\.internal|\[::1\])/.test(host);
+  const viaRouter=host.endsWith(':'+ROUTER_STATS_PORT);
+  return {url:u,host,isLocal,viaRouter};
+}
+
+/* ---------- 渲染 ---------- */
+/* ---------- 流水线积压瀑布（数据源：/health 的 pipeline 字段，2s 轮询） ---------- */
+function vllmTargetInfo(){
+  // 直连模式（无 router）时，从 /health 拿运行中服务实际指向的 vLLM 目标；
+  // 目标端口 = router 端口时说明 OCR 服务已接入 vl-router
+  const u=(S.health&&S.health.checks&&S.health.checks.vllm)?(S.health.checks.vllm.url||''):'';
+  let host=''; try{ host=new URL(u).host; }catch(e){ host=u; }
+  const isLocal=/^(localhost|127\.|host\.docker\.internal|\[::1\])/.test(host);
+  const viaRouter=host.endsWith(':'+ROUTER_STATS_PORT);
+  return {url:u,host,isLocal,viaRouter};
+}
+
+/* ---------- 渲染 ---------- */
+/* ---------- 流水线积压瀑布（数据源：/health 的 pipeline 字段，2s 轮询） ---------- */
+function renderHealth(){
+  const el=$('#healthbar'), h=S.health;
+  if(!h){ el.innerHTML = `<span><span class="dot bad"></span>健康状态未知（服务不可达或未响应）</span>`; return; }
+  const v=(h.checks&&h.checks.vllm)||{}, r=(h.checks&&h.checks.redis)||{}, c=h.config||{};
+  el.innerHTML = `
+    <span><span class="dot ok"></span>服务运行中</span>
+    <span title="${esc(v.url||'')}"><span class="dot ${v.reachable?'ok':'bad'}"></span>vLLM ${v.reachable?'可达':'不可达'}${v.model?' · '+esc(v.model):''}</span>
+    ${routerSpan()}
+    ${r.enabled ? `<span><span class="dot ${r.reachable?'ok':'bad'}"></span>Redis ${r.reachable?'可达':'不可达'}</span>` : `<span><span class="dot off"></span>Redis 未启用</span>`}
+    <span>版面设备: ${esc(c.layout_device||'-')}</span>
+    <span>并发上限: ${nv(c.max_concurrent_tasks,'-')}</span>
+    <span>PDF DPI: ${nv(c.pdf_render_dpi,'-')}</span>
+    <span class="spacer">最近更新: ${S.lastOk ? S.lastOk.toLocaleTimeString('zh-CN',{hour12:false}) : '-'}</span>`;
+}
+
+function routerSpan(){
+  const d=S.router.data;
+  if(d)
+    return routerAnyRemoteEnabled(d)
+      ? `<span title="${esc(routerTitle())}"><span class="dot ok"></span>远程加速：开启</span>`
+      : `<span title="vl-router.yml remotes[].enabled=false，全部 VLM 流量走本地；改为 true 后 5s 热加载生效"><span class="dot off"></span>远程加速：未开启</span>`;
+  // 拿不到 router 状态：无法在「开启/未开启」中二选一，如实显示未知
+  const t=vllmTargetInfo();
+  if(t.viaRouter)
+    return `<span title="OCR 服务已接入 vl-router（${esc(t.url)}），但未取到其状态（router 容器未运行/重启中，或 OCR 服务尚未更新到含 /router-stats 代理的版本）"><span class="dot bad"></span>远程加速：未知</span>`;
+  return `<span title="OCR 服务未经过 vl-router（直连 vLLM：VL_ROUTER=0 逃生口或远程直连部署），无远程加速概念"><span class="dot bad"></span>远程加速：未知</span>`;
+}
+
+function renderCards(){
+  const c=S.counts, k=S.concurrency;
+  const queued=c?c.queued:'-', proc=c?c.processing:'-', failed=c?c.failed:'-';
+  const done=c?(c.completed_downloaded+c.completed_not_downloaded):'-';
+  const slots=(k&&c)?`${c.processing} / ${k.max} 槽位占用`:' ';
+  $('#cards').innerHTML = `
+    <div class="card warn"><div class="lbl">排队中</div><div class="num">${queued}</div><div class="sub">等待并发槽位放行</div></div>
+    <div class="card blue"><div class="lbl">处理中</div><div class="num">${proc}</div><div class="sub">${slots}</div></div>
+    <div class="card green"><div class="lbl">已完成</div><div class="num">${done}</div><div class="sub">${c?`已下载 ${c.completed_downloaded} · 未下载 ${c.completed_not_downloaded}`:' '}</div></div>
+    <div class="card red"><div class="lbl">失败</div><div class="num">${failed}</div><div class="sub">${S.retention?`结果保留: 已下载 ${durSec(S.retention.downloaded_seconds)} / 未下载 ${durSec(S.retention.not_downloaded_seconds)}`:' '}</div></div>
+    ${routerCard()}`;
+}
+
+function routerCard(){
+  const d=S.router.data;
+  // 显示严格跟随 vl-router.yml remotes[].enabled
+  if(d && !routerAnyRemoteEnabled(d))
+    return `<div class="card" title="vl-router.yml remotes[].enabled=false，全部 VLM 流量走本地；改为 true 后 5s 热加载生效，此卡片将显示真实远程份额"><div class="lbl">远程 vLLM 流量占比</div><div class="num">0%</div><div class="sub">远程加速：未开启</div></div>`;
+  const rs=routerShare();
+  if(rs){
+    const pct = rs.win!=null?rs.win : rs.inst!=null?rs.inst : rs.cum!=null?rs.cum : 0;
+    const src = rs.win!=null?'最近15s':rs.inst!=null?'瞬时':'累计';
+    return `<div class="card blue" title="${esc(routerTitle())}"><div class="lbl">远程 vLLM 流量占比</div><div class="num">${pct.toFixed(0)}%</div><div class="sub">远程加速：开启 · ${src}口径</div></div>`;
+  }
+  // 拿不到 router 状态：无法二选一，如实显示未知
+  const t=vllmTargetInfo();
+  const why = t.viaRouter
+    ? `OCR 服务已接入 vl-router（${t.url}），但未取到其状态（router 容器未运行/重启中，或 OCR 服务尚未更新到含 /router-stats 代理的版本）`
+    : 'OCR 服务未经过 vl-router（直连 vLLM：VL_ROUTER=0 逃生口或远程直连部署），无远程加速概念';
+  return `<div class="card warn" title="${esc(why)}"><div class="lbl">远程 vLLM 流量占比</div><div class="num">-</div><div class="sub">远程加速：未知</div></div>`;
+}
+
+function procItem(t){
+  const p=t.progress;
+  const started=(p&&p.started_at)||t.created_at;
+  const bar = (p&&p.total_pages)
+    ? `<div class="pbar"><span class="pfill striped" style="width:${Math.max(2,p.percent||0)}%"></span></div>
+       <span class="meta" style="margin:0;flex:none">${p.processed_pages} / ${p.total_pages} 页（${nv(p.percent,0)}%）</span>`
+    : `<div class="pbar"><span class="pfill striped" style="width:2%"></span></div>
+       <span class="meta" style="margin:0;flex:none">正在解析页数…</span>`;
+  return `<div class="live-item">
+    <div class="row1"><span class="fname">${esc(t.filename||'(未知文件名)')}</span><a href="javascript:void(0)" class="tid" onclick="openModal('${esc(t.task_id)}')" title="点击查看详情 / ${esc(t.task_id)}">${shortId(t.task_id)}</a></div>
+    <div class="row1">${bar}</div>
+    <div class="meta"><span>已处理 ${durSec(elapsedSince(started))}</span><span>创建于 ${relTime(t.created_at)}</span></div>
+  </div>`;
+}
+function queueItem(t){
+  return `<div class="live-item">
+    <div class="row1"><span class="fname">${esc(t.filename||'(未知文件名)')}</span><a href="javascript:void(0)" class="tid" onclick="openModal('${esc(t.task_id)}')" title="点击查看详情 / ${esc(t.task_id)}">${shortId(t.task_id)}</a></div>
+    <div class="meta"><span>已等待 ${durSec(elapsedSince(t.created_at))}</span><span>${fmtBytes(t.filesize)}</span></div>
+  </div>`;
+}
+function renderLive(){
+  const proc=S.tasks.filter(t=>t.status==='processing');
+  // 排队任务按提交时间正序（队头=最早提交=即将放行，与 FIFO 放行顺序一致；
+  // 接口返回是 created_at 倒序，需反转）
+  const queued=S.tasks.filter(t=>t.status==='queued')
+    .sort((a,b)=>String(a.created_at||'').localeCompare(String(b.created_at||'')));
+  // 计数用后端全量口径 counts：任务总数超过加载范围（最新 200 条）时依然准确
+  const procTotal=(S.counts&&S.counts.processing!=null)?S.counts.processing:proc.length;
+  const queuedTotal=(S.counts&&S.counts.queued!=null)?S.counts.queued:queued.length;
+  $('#proc-cnt').textContent=`（${procTotal}）`;
+  $('#queue-cnt').textContent=`（${queuedTotal}）`;
+  $('#live-proc').innerHTML = proc.length ? proc.map(procItem).join('') : `<div class="empty">暂无处理中任务</div>`;
+  if(!queuedTotal){
+    $('#live-queue').innerHTML = `<div class="empty">暂无排队任务 🎉</div>`;
+  }else{
+    const shown=queued.slice(0,LIVE_LIST_MAX);
+    let html=shown.map(queueItem).join('');
+    const rest=queuedTotal-shown.length;
+    if(rest>0) html+=`<div class="empty" style="padding:8px 0;border-top:1px solid var(--border)">… 还有 ${rest} 个排队任务（完整清单见下方任务列表，筛选"排队中"）</div>`;
+    $('#live-queue').innerHTML=html;
+  }
+}
+
+function filtered(){
+  let list=S.tasks;
+  const f=S.filter;
+  if(f==='pending_dl') list=list.filter(t=>t.status==='completed' && !t.downloaded);
+  else if(f!=='all') list=list.filter(t=>t.status===f);
+  const q=S.search.trim().toLowerCase();
+  if(q) list=list.filter(t=>(t.task_id||'').toLowerCase().includes(q) || (t.filename||'').toLowerCase().includes(q));
+  return list;
+}
+function rowHtml(t){
+  let progCell='-';
+  if(t.status==='processing' && t.progress && t.progress.total_pages){
+    const p=t.progress;
+    progCell=`<span class="minibar"><span class="pfill striped" style="width:${Math.max(2,p.percent||0)}%"></span></span>${p.processed_pages}/${p.total_pages} 页`;
+  } else if(t.status==='processing'){
+    progCell=`<span class="minibar"><span class="pfill striped" style="width:2%"></span></span>解析中…`;
+  } else if(t.status==='completed'){
+    progCell=`下载 ${t.download_count||0} 次${t.downloaded?'':'（待下载）'}`;
+  } else if(t.status==='queued'){
+    progCell=`等待 ${durSec(elapsedSince(t.created_at))}`;
+  } else if(t.status==='failed'){
+    progCell=`<span style="color:var(--red)">处理失败</span>`;
+  }
+  const exp = t.expires_at ? `<span title="${fmtLocal(t.expires_at)}">${relTime(t.expires_at)}</span>` : '-';
+  return `<tr>
+    <td><a href="javascript:void(0)" class="tid" onclick="openModal('${esc(t.task_id)}')" title="${esc(t.task_id)}">${shortId(t.task_id)}</a></td>
+    <td class="wrapcell" title="${esc(t.filename||'')}">${esc(trunc(t.filename||'-',40))}</td>
+    <td>${fmtBytes(t.filesize)}</td>
+    <td>${nv(t.pages,'-')}</td>
+    <td><span class="badge ${esc(t.status||'unknown')}">${esc(STATUS_TEXT[t.status]||t.status||'未知')}</span></td>
+    <td>${progCell}</td>
+    <td title="${fmtLocal(t.created_at)}">${relTime(t.created_at)}</td>
+    <td>${exp}</td>
+    <td class="actions">
+      <button onclick="openModal('${esc(t.task_id)}')">详情</button>
+      ${t.status==='completed' ? `<button onclick="downloadZip('${esc(t.task_id)}')">下载 ZIP</button>` : ''}
+    </td></tr>`;
+}
+function renderTable(){
+  const list=filtered();
+  const pages=Math.max(1,Math.ceil(list.length/PAGE_SIZE));
+  if(S.page>=pages) S.page=pages-1;
+  if(S.page<0) S.page=0;
+  const slice=list.slice(S.page*PAGE_SIZE,(S.page+1)*PAGE_SIZE);
+  $('#table-info').textContent=`筛选 ${list.length} 条 · 全量 ${S.total} 条${S.total>S.tasks.length?`（已加载最新 ${S.tasks.length} 条）`:''}`;
+  $('#tbody').innerHTML = slice.length ? slice.map(rowHtml).join('') : `<tr><td colspan="9" class="empty">无匹配任务</td></tr>`;
+  $('#pg-cur').textContent=`${S.page+1} / ${pages}`;
+  $('#pg-prev').disabled = S.page<=0;
+  $('#pg-next').disabled = S.page>=pages-1;
+}
+function renderAll(){ renderHealth(); renderCards(); renderLive(); renderTable(); }
+
+/* ---------- 详情弹窗 ---------- */
+async function refreshModal(){
+  if(!S.modalId) return;
+  try{
+    S.modalData = await apiGet('/tasks/'+encodeURIComponent(S.modalId));
+    renderModal();
+  }catch(e){ /* 保留旧内容，下个轮询周期重试 */ }
+}
+function openModal(id){
+  S.modalId=id; S.modalData=null;
+  $('#modal-mask').style.display='block';
+  $('#modal').style.display='block';
+  $('#modal-title').innerHTML=`任务详情 <span class="tid">${esc(id)}</span><button class="close" id="modal-close" title="关闭" onclick="closeModal()">✕</button>`;
+  $('#modal-body').innerHTML=`<div class="empty">加载中…</div>`;
+  refreshModal();
+}
+function closeModal(){
+  S.modalId=null; S.modalData=null;
+  $('#modal-mask').style.display='none';
+  $('#modal').style.display='none';
+}
+function renderModal(){
+  const d=S.modalData; if(!d) return;
+  // 记住 JSON 折叠区展开状态，避免轮询重渲染时丢失
+  const prevDetails=$('#modal-body details');
+  const wasOpen=prevDetails?prevDetails.open:false;
+
+  const kv=(k,v)=>`<div class="kv"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+  let html='';
+  if(d.error) html+=`<div class="errbox">❌ ${esc(d.error)}</div>`;
+  if(d.status==='processing' && d.progress && d.progress.total_pages){
+    const p=d.progress;
+    html+=`<div class="row1" style="margin-bottom:12px">
+      <div class="pbar"><span class="pfill striped" style="width:${Math.max(2,p.percent||0)}%"></span></div>
+      <span class="meta" style="margin:0;flex:none">${p.processed_pages} / ${p.total_pages} 页（${nv(p.percent,0)}%）· 已处理 ${durSec(elapsedSince(p.started_at||d.created_at))}</span>
+    </div>`;
+  }
+  // PDF DPI：优先任务级参数（后端注册表 dpi 字段），未返回时退回服务默认值
+  const isPdf=/\.pdf$/i.test(d.filename||'');
+  const srvDpi=(S.health&&S.health.config)?S.health.config.pdf_render_dpi:null;
+  const dpiText = !isPdf ? '-'
+    : d.dpi!=null ? `${d.dpi}（请求指定）`
+    : srvDpi!=null ? `${srvDpi}（服务默认）` : '-';
+  html+=`<div class="grid">
+    ${kv('文件名',esc(d.filename||'-'))}
+    ${kv('文件大小',fmtBytes(d.filesize))}
+    ${kv('页数',nv(d.pages,'-'))}
+    ${kv('PDF DPI',dpiText)}
+    ${kv('任务耗时',(d.created_at&&d.completed_at)?durSec((new Date(d.completed_at)-new Date(d.created_at))/1000):'-')}
+    ${kv('下载记录',`${d.download_count||0} 次${d.last_downloaded_at?` · 最近 ${relTime(d.last_downloaded_at)}`:''}`)}
+    ${kv('创建时间',d.created_at?`${fmtLocal(d.created_at)}（${relTime(d.created_at)}）`:'-')}
+    ${kv('完成时间',d.completed_at?`${fmtLocal(d.completed_at)}（${relTime(d.completed_at)}）`:'-')}
+    ${kv('文件过期时间',d.expires_at?`${fmtLocal(d.expires_at)}（${relTime(d.expires_at)}）`:'-')}
+  </div>`;
+  if(d.status==='completed' && d.download_url){
+    html+=`<div style="margin-bottom:12px">
+      <button onclick="downloadZip('${esc(d.task_id)}')">⬇️ 下载结果 ZIP</button>
+      ${d.download_info?`<span class="meta" style="display:inline-flex;margin-left:8px">剩余保留 ${durSec(d.download_info.expires_in_seconds)}</span>`:''}
+    </div>`;
+  }
+  html+=`<details ${wasOpen?'open':''}><summary>原始 JSON（GET /tasks/${esc(shortId(d.task_id))}）</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details>`;
+
+  $('#modal-title').innerHTML=`任务详情 <span class="badge ${esc(d.status||'unknown')}">${esc(STATUS_TEXT[d.status]||d.status||'未知')}</span> <span class="tid" title="${esc(d.task_id)}">${esc(d.task_id)}</span><button class="close" title="关闭" onclick="closeModal()">✕</button>`;
+  $('#modal-body').innerHTML=html;
+}
+
+/* ---------- 下载 ---------- */
+async function downloadZip(id){
+  try{
+    const r=await fetch(`/download/${encodeURIComponent(id)}/result.zip`,{headers:headers()});
+    if(!r.ok){
+      let msg=`下载失败: HTTP ${r.status}`;
+      try{ const j=await r.json(); if(j.detail) msg+=` · ${j.detail}`; }catch(_){}
+      alert(msg); return;
+    }
+    const b=await r.blob();
+    const u=URL.createObjectURL(b);
+    const a=document.createElement('a');
+    a.href=u; a.download=`result-${id}.zip`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(u),3000);
+  }catch(e){ alert('下载失败: '+e.message); }
+}
+
+/* ---------- 轮询循环 ---------- */
+let tickTimer=null;
+async function tick(){
+  try{
+    await pollTasks();
+    renderAll();
+    if(S.modalId) await refreshModal();
+    banner(null);
+  }catch(e){
+    if(e.auth) banner('鉴权失败：服务端启用了 API_KEY，请在页面顶部输入正确密钥后自动重试。');
+    else banner(`无法获取任务数据：${e.message}（服务不可达？将持续自动重试）`);
+  }finally{
+    if(S.auto) tickTimer=setTimeout(tick,S.interval);
+  }
+}
+function restart(){ clearTimeout(tickTimer); if(S.auto) tick(); }
+
+/* ---------- 事件绑定 ---------- */
+window.addEventListener('DOMContentLoaded',()=>{
+  $('#api-key').value = localStorage.getItem(LS_KEY) || '';
+  $('#api-key').addEventListener('change',e=>{
+    localStorage.setItem(LS_KEY,e.target.value.trim());
+    restart();
+  });
+  $('#auto-refresh').addEventListener('change',e=>{
+    S.auto=e.target.checked;
+    if(S.auto) restart(); else clearTimeout(tickTimer);
+  });
+  $('#interval-sel').addEventListener('change',e=>{
+    S.interval=parseInt(e.target.value,10)*1000;
+    if(S.auto){ clearTimeout(tickTimer); tickTimer=setTimeout(tick,S.interval); }
+  });
+  $('#refresh-btn').addEventListener('click',restart);
+  $('#status-filter').addEventListener('change',e=>{ S.filter=e.target.value; S.page=0; renderTable(); });
+  $('#search').addEventListener('input',e=>{ S.search=e.target.value; S.page=0; renderTable(); });
+  $('#pg-prev').addEventListener('click',()=>{ S.page--; renderTable(); });
+  $('#pg-next').addEventListener('click',()=>{ S.page++; renderTable(); });
+  $('#modal-mask').addEventListener('click',closeModal);
+  document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeModal(); });
+
+  pollHealth();
+  setInterval(pollHealth,15000);
+  tick();
+});
+</script>
+</body>
+</html>

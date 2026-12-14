@@ -28,12 +28,17 @@ services:
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
       - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
     volumes:
-      # 图片存储目录（可选：容器重启后保留图片）
-      - image-storage:/app/storage/images
+      # 结果存储（两种方式，由 .env 的 RESULT_STORAGE_HOST_DIR 控制）：
+      #   留空        → 命名卷 image-storage（Docker 托管）
+      #   指定绝对路径 → bind mount 该宿主机目录（数据肉眼可见）
+      - ${RESULT_STORAGE_HOST_DIR:-image-storage}:/app/storage/images
     deploy:
       resources:
         limits:
-          cpus: "${CPU_LIMIT:-4.0}"
+          # CPU 默认不设硬限制（与 deploy.sh 的 CPU_LIMIT 留空行为一致）：
+          # 按需使用宿主机全部核心。推理重活在 GPU/串行流水线上，CPU 只有渲染爆发。
+          # 如需限制（混部场景），加回下面一行并设 CPU_LIMIT：
+          # cpus: "${CPU_LIMIT:-8.0}"
           memory: "${MEMORY_LIMIT:-8G}"
         reservations:
           cpus: "${CPU_RESERVE:-2.0}"
@@ -49,6 +54,102 @@ services:
     depends_on: []
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # ---------- GPU 变体（版面分析跑在本机 NVIDIA GPU 上）----------
+  # 启用步骤：
+  #   1. 构建 GPU 镜像: docker build --build-arg BUILD_TARGET=gpu -t paddleocr-vl-service:gpu .
+  #   2. .env 中设置: GPU_IMAGE_TAG=gpu、LAYOUT_DEVICE=auto（或 gpu:0）、GPU_COUNT=1
+  #   3. 取消下方注释，docker compose up -d ocr-service-gpu
+  # 前提：宿主机 NVIDIA 驱动 >= 560（支持 CUDA 12.6）+ nvidia-container-toolkit
+  # 注意：GPU 版与 CPU 版服务不要同时绑定同一端口/容器名，二选一运行
+  # ocr-service-gpu:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #     args:
+  #       BUILD_TARGET: gpu
+  #   image: ${IMAGE_NAME:-paddleocr-vl-service}:${GPU_IMAGE_TAG:-gpu}
+  #   container_name: ${CONTAINER_NAME:-paddleocr-vl-service}-gpu
+  #   restart: unless-stopped
+  #   ports:
+  #     - "0.0.0.0:${PORT:-8080}:${PORT:-8080}"
+  #   env_file:
+  #     - .env
+  #   environment:
+  #     - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+  #     - MKL_NUM_THREADS=${MKL_NUM_THREADS:-4}
+  #   volumes:
+  #     - ${RESULT_STORAGE_HOST_DIR:-image-storage}:/app/storage/images
+  #     - ocr-model-cache:/root/.paddlex
+  #   # GPU 挂载（compose 非 swarm 模式下用 device_requests；GPU_COUNT 改为 all 可挂全部卡）
+  #   device_requests:
+  #     - driver: nvidia
+  #       count: ${GPU_COUNT:-1}
+  #       capabilities: [gpu]
+  #   mem_limit: ${MEMORY_LIMIT:-8G}
+  #   # cpus: ${CPU_LIMIT:-8.0}   # CPU 默认不限制（按需使用宿主机全部核心）；如需限制取消注释
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:${PORT:-8080}/health"]
+  #     interval: ${HEALTHCHECK_INTERVAL:-30s}
+  #     timeout: ${HEALTHCHECK_TIMEOUT:-5s}
+  #     retries: ${HEALTHCHECK_RETRIES:-3}
+  #     start_period: ${HEALTHCHECK_START_PERIOD:-120s}
+  #   networks:
+  #     - ocr-network
+  #   extra_hosts:
+  #     - "host.docker.internal:host-gateway"
+
+  # ---------- 本地 vLLM 服务（VLM 推理跑在本机 GPU，替代远程 vLLM）----------
+  # 与 GPU 变体配合使用：取消本块与 ocr-service-gpu 的注释，并在 .env 中设置：
+  #   VL_REC_SERVER_URL=http://vllm-server:8118/v1   （compose 网络内容器名直达，无需 host-gateway）
+  #   VL_REC_MODEL_NAME=PaddleOCR-VL-1.6-0.9B
+  #   VL_REC_API_KEY=                                （置空）
+  # 硬性要求：GPU Compute Capability >= 8.0（A10/A100/L20/RTX30+），驱动支持 CUDA >= 12.6
+  # 首次启动需下载模型（约 2GB）+ 引擎初始化（1~3 分钟），之后从卷缓存加载
+  # 显存/并发调优：编辑 vllm_config.yml（gpu-memory-utilization / max-num-seqs）
+  # vllm-server:
+  #   image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-genai-vllm-server:latest-nvidia-gpu
+  #   container_name: ${VLLM_CONTAINER_NAME:-vllm-server}
+  #   restart: unless-stopped
+  #   command: >
+  #     paddleocr genai_server
+  #     --model_name ${VLLM_MODEL_NAME:-PaddleOCR-VL-1.6-0.9B}
+  #     --host 0.0.0.0 --port ${VLLM_PORT:-8118}
+  #     --backend vllm
+  #     --backend_config /tmp/vllm_config.yml
+  #   shm_size: 8g
+  #   device_requests:
+  #     - driver: nvidia
+  #       device_ids: ["${VLLM_GPU_DEVICE:-0}"]
+  #       capabilities: [gpu]
+  #   volumes:
+  #     - vllm-model-cache:/root/.paddlex
+  #     - vllm-hf-cache:/root/.cache
+  #     - ./vllm_config.yml:/tmp/vllm_config.yml:ro
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-sf", "http://localhost:${VLLM_PORT:-8118}/v1/models"]
+  #     interval: 15s
+  #     timeout: 5s
+  #     retries: 120          # 首次启动(下载+初始化)最长容忍 30 分钟
+  #     start_period: 120s
+  #   networks:
+  #     - ocr-network
+
+  # ---------- vl-router（本地优先 + 远程溢出路由代理）----------
+  # 与本地 vLLM 配合：vllm-server 就绪后启动；OCR 服务的 VL_REC_SERVER_URL 指向本代理。
+  # 配置为 vl-router/conf/vl-router.yml（deploy.sh VL_ROUTER=1 首次自动生成；直接编辑 5s 热加载）。
+  # compose 方式启用时请自行准备该文件（可从 vl-router/config.example.yml 复制修改，
+  # 含远程 API Key，注意 chmod 600 且勿入库；挂载【目录】而非单文件，编辑器换 inode 才可见）。
+  # vl-router:
+  #   build: ./vl-router
+  #   image: ${ROUTER_IMAGE:-vl-router:latest}
+  #   container_name: ${ROUTER_CONTAINER_NAME:-vl-router}
+  #   restart: unless-stopped
+  #   network_mode: host        # 直连本机 vLLM(127.0.0.1:8118)，OCR 容器经 host-gateway 访问 8119
+  #   volumes:
+  #     - ./vl-router/conf:/etc/vl-router:ro
+  #   depends_on:
+  #     - vllm-server
 
   # ---------- Redis (任务状态持久化) ----------
   # 如需启用，取消注释，并在 .env 中配置 REDIS_URL
@@ -73,6 +174,14 @@ services:
 volumes:
   # 图片存储卷（可选：容器重启后保留图片）
   image-storage:
+    driver: local
+  # 模型缓存卷（GPU 变体使用；缓存 PP-DocLayoutV3 模型，跨重建免重复下载）
+  ocr-model-cache:
+    driver: local
+  # 本地 vLLM 的模型缓存卷（vllm-server 服务使用）
+  vllm-model-cache:
+    driver: local
+  vllm-hf-cache:
     driver: local
 
 # volumes:
