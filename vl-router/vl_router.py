@@ -115,10 +115,24 @@ class RoutingCfg:
     esc_period_s: float = 120.0         # 爬山评估周期（长周期平均掉内容密度噪声）
     esc_epsilon: float = 0.15           # 吞吐改善判定阈值（实测噪声±30%，过小会把噪声当改善盲爬）
     split_min_tasks: int = 2            # 活跃任务数硬门控：< 该值 share 归零（保单任务速度）
+    split_min_workload_pages: int = 30  # P0（2026-12-15）：工作量门控——单任务但全链路
+                                        # 剩余页数 ≥ 该值 = 吞吐型负载（整本书），视同多任务
+                                        # 放行分流；小文档仍保延迟不分流。0 = 关闭本特性（回滚）。
     split_min_local_load: int = 48      # 本地忙碌门控：本地负载EWMA低于此值 share 归零。
                                         # 本地引擎没满时分流只有远程尾延迟成本、没有腾SM收益；
                                         # 48≈max_num_seqs(128)的37%：拥塞态100+必开，快态7~35必关
     split_latency_guard: float = 2.0    # 远程p95 > 本地p95×该倍数 → 份额砍 10pp 并换向
+    # --- P1（2026-12-15）：fixed 份额自适应 + 延迟护栏 ---
+    # 依据 40min 线上采集：83% 时段远程 p95 ≤ 本地（均值比 0.69），远程长期吃不饱
+    # （load_ratio 均值 0.16）。健康时份额从 remote_share 阶梯上探至 share_max，
+    # 劣化时立即砍回。false = 恒守 remote_share（原行为，热回滚开关）。
+    share_adaptive: bool = True
+    share_step_up: float = 5.0          # 健康周期份额上探步长（百分点）
+    share_step_down: float = 10.0       # 护栏触发份额下调步长（百分点）
+    share_probe_interval_s: float = 30.0  # 自适应评估周期（秒）
+    share_healthy_ratio: float = 1.0    # 远程p95 ≤ 本地×该值 = 健康，可上探
+    share_recover_ratio: float = 1.5    # 劣化态解除阈值：远程p95 < 本地×该值才回 base
+                                        # （recover~guard 之间为滞回带：保持现状防震荡）
     ocr_health_url: str = "http://127.0.0.1:18806/health"
 
 
@@ -350,6 +364,69 @@ class SplitController:
         self.guard_cuts = 0
         self._last_pps: float | None = None
         self._remote_p95_ewma: float | None = None
+        # P1：fixed 自适应状态
+        self._degraded = False          # 护栏触发后进入劣化态（需恢复到 recover 阈值才解除）
+        self._last_probe = 0.0
+
+    def fixed_update(self, routing: "RoutingCfg", local_p95: float | None,
+                     remote_p95: float | None, now: float) -> None:
+        """P1：fixed 模式份额自适应（每 share_probe_interval_s 评估一次）。
+
+        健康（远程p95 ≤ 本地×healthy_ratio）→ +step_up 上探至 share_max；
+        劣化（远程p95 > 本地×guard）→ -step_down 且进入 degraded 态；
+        degraded 态需远程p95 < 本地×recover_ratio 才解除（滞回防震荡）；
+        任一侧 p95 缺失 → 保守回到 base 份额。
+        门控循环每 5s 调本函数，内部按周期节流；force_zero 不受影响。
+        """
+        base = routing.remote_share
+        if not routing.share_adaptive:
+            self.share = base
+            self._degraded = False
+            return
+        if now - self._last_probe < routing.share_probe_interval_s:
+            return                      # 周期内保持现份额（门控循环高频调用）
+        self._last_probe = now
+        if local_p95 is None or remote_p95 is None or local_p95 <= 0:
+            if self.share != base:
+                LOG.info("split adaptive: p95 missing -> base %.0f%%", base)
+            self.share = base
+            self._degraded = False
+            return
+        ratio = remote_p95 / local_p95
+        if ratio > routing.split_latency_guard:
+            self._degraded = True
+            new = max(base * 0.5, self.share - routing.share_step_down)
+            if new != self.share:
+                LOG.info("split latency guard: remote/local=%.2f > %.1f "
+                         "-> share %.0f%%->%.0f%% (degraded)",
+                         ratio, routing.split_latency_guard, self.share, new)
+                self.guard_cuts += 1
+            self.share = new
+            return
+        if self._degraded:
+            if ratio < routing.share_recover_ratio:
+                # 恢复到 recover 阈值以下（含健康区）→ 解除劣化态回 base；
+                # recover(1.2)~guard(2.0) 之间保持 degraded 与现份额（滞回防震荡）
+                self._degraded = False
+                LOG.info("split adaptive: recovered (ratio=%.2f) -> base %.0f%%",
+                         ratio, base)
+                self.share = base
+            else:
+                self.share = max(base * 0.5, min(self.share, base))
+            return
+        if ratio <= routing.share_healthy_ratio:
+            new = min(routing.share_max, max(base, self.share) + routing.share_step_up)
+            if new != self.share:
+                LOG.info("split adaptive: healthy (ratio=%.2f) share %.0f%%->%.0f%%",
+                         ratio, self.share, new)
+            self.share = new
+        else:
+            # 滞回带（healthy~guard 之间）：回落一步但不低于 base
+            new = max(base, self.share - routing.share_step_up)
+            if new != self.share:
+                LOG.info("split adaptive: neutral (ratio=%.2f) share %.0f%%->%.0f%%",
+                         ratio, self.share, new)
+            self.share = new
 
     def force_zero(self, gate: str) -> None:
         if self.share != 0.0 or self.gate != gate:
@@ -476,7 +553,8 @@ class Router:
         # --- 主动分流（ESC）状态 ---
         self.split = SplitController()
         self.ocr = {"healthy": False, "active_tasks": 0, "pages_done": None,
-                    "pps": 0.0, "last_poll": 0.0, "pps_window": []}
+                    "pps": 0.0, "last_poll": 0.0, "pps_window": [],
+                    "workload_pages": 0}
 
     # ---------- 配置应用（含状态迁移） ----------
 
@@ -855,10 +933,18 @@ class Router:
                         raise aiohttp.ClientError(f"status {r.status}")
                     data = await r.json()
                 sched = (data or {}).get("scheduler") or {}
+                pipe_probe = (data or {}).get("pipeline") or {}
                 now = time.time()
                 tasks = int(sched.get("active_tasks") or 0)
+                # P0：总工作量 = 待渲染 + 待版面 + 缓冲池 + 在飞页（全链路剩余库存）。
+                # 字段缺失按 0 保守处理（退化为纯任务数门控，不会误开）。
+                workload = (int(pipe_probe.get("q1_unrendered") or 0)
+                            + int(sched.get("pending_pages") or 0)
+                            + int(sched.get("buffer_pages") or 0)
+                            + int(sched.get("inflight_pages") or 0))
                 done = sched.get("pages_done")
                 o = self.ocr
+                o["workload_pages"] = workload
                 prev_done, prev_ts = o["pages_done"], o["last_poll"]
                 if done is not None:
                     if prev_done is None or done < prev_done or prev_ts <= 0:
@@ -877,8 +963,13 @@ class Router:
                 o["active_tasks"] = tasks
                 o["last_poll"] = now
                 o["healthy"] = True
-                # 硬门控即时生效（不等 ESC 周期）：单任务/空闲 → 份额归零
-                if tasks < cfg.routing.split_min_tasks:
+                # 硬门控即时生效（不等 ESC 周期）：单任务/空闲 → 份额归零。
+                # P0：任务数不足但工作量达阈（整本书单任务）→ 吞吐型负载放行；
+                # 后续 idle/local_idle 门控照常兜底。
+                big_single = (tasks >= 1
+                              and cfg.routing.split_min_workload_pages > 0
+                              and workload >= cfg.routing.split_min_workload_pages)
+                if tasks < cfg.routing.split_min_tasks and not big_single:
                     self.split.force_zero("single_task" if tasks == 1 else "idle")
                 elif o["pps"] < 0.05 and not any(
                         r2.inflight for r2 in self.remotes.values()):
@@ -890,10 +981,14 @@ class Router:
                 else:
                     # 门控通过
                     if cfg.routing.split_mode == "fixed":
-                        if self.split.share != cfg.routing.remote_share:
+                        # P1：份额自适应（含延迟护栏）；share_adaptive=false 恒守 base
+                        rem_p95 = next((r.p95_ms for r in self.remotes.values()
+                                        if r.cfg.enabled and r.p95_ms is not None), None)
+                        self.split.fixed_update(cfg.routing, self.local.p95_ms,
+                                                rem_p95, now)
+                        if self.split.gate != "active":
                             LOG.info("split fixed: gate passed, share -> %.0f%%",
-                                     cfg.routing.remote_share)
-                        self.split.share = cfg.routing.remote_share
+                                     self.split.share)
                         self.split.gate = "active"
                     elif (cfg.routing.split_mode != "jsq"
                             and self.split.gate != "active"):

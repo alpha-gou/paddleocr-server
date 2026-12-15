@@ -1641,7 +1641,10 @@ def _strip_unterminated_dot_leaders(image_arr, box):
 
 
 def _refine_layout_boxes(image_arr, boxes):
-    if not boxes:
+    # 空白页/零检测框页：paddlex LayoutAnalysisProcess.apply 返回 np.array([])
+    # 而非 list；numpy>=2.2 对空数组布尔判断抛 ValueError（2026-12-14 事故，
+    # 移植自 实验反馈/ocr.py 的 `if not boxes` 在旧 numpy 仅警告）。len() 通吃。
+    if boxes is None or len(boxes) == 0:
         return boxes, []
     gray = (image_arr.mean(axis=2).astype(np.uint8)
             if image_arr.ndim == 3 else image_arr.astype(np.uint8))
