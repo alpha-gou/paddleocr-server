@@ -1568,6 +1568,13 @@ def _split_tall_content_box(gray, box, max_pixels=CONTENT_MAX_PIXELS,
                 break
         lo = max(cur_start + max(3, min_lines // 2) - 1, hi - max(2, eff_max // 2))
         lo = min(lo, hi)
+        # 尾轮保护（2026-12-15 越界事故）：行少框大（大留白页少量文字）时
+        # count<=min_lines 豁免会把 hi 推到最后一行，lines[k+1] 越界整任务失败。
+        # 剩余行已无内部间隙可切 → 整体作为最后一条 strip 收尾（超像素由
+        # VLM 前降采样帽兜底）。移植源 实验反馈/ocr.py 同有此隐患。
+        if hi >= n_lines - 1:
+            strips.append([x1, cur_top, x2, y2])
+            break
         n_strips_est = max(2, math.ceil(rem / max(eff_max, 1)))
         target_len = rem / n_strips_est
         candidates = []
