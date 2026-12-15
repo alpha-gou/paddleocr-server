@@ -1410,9 +1410,14 @@ def _recall_chapter_numbers(pipe, img, det):
                 pp = c.get("polygon_points")
                 if pp is not None:
                     pp = np.asarray(pp, dtype=float)
-                    left = pp[:, 0].min()
-                    pp[pp[:, 0] == left, 0] = new_x0
-                    c["polygon_points"] = pp
+                    # 防御（2026-12-15 审计）：paddlex extract_custom_vertices
+                    # 全凹多边形时返回空 list → asarray 得 (0,) 一维空数组，
+                    # pp[:,0] 抛 IndexError。形状非 (N≥1,2) 时跳过 polygon 改写，
+                    # 仅保留 coordinate 扩边（裁剪仍正确，polygon 由 prepare_page 兜底）。
+                    if pp.ndim == 2 and pp.shape[0] >= 1 and pp.shape[1] >= 2:
+                        left = pp[:, 0].min()
+                        pp[pp[:, 0] == left, 0] = new_x0
+                        c["polygon_points"] = pp
                 logger.info(
                     f"[chapter-recall] merged {o.get('label')} "
                     f"score={o.get('score', 0):.3f} content x0 {cx0}->{new_x0}")
@@ -1809,7 +1814,9 @@ _LOOP_CJK = re.compile(r"[一-鿿]")
 
 def _dot_ratio(text: str) -> float:
     ns = sum(1 for ch in text if not ch.isspace())
-    d = sum(1 for ch in text if ch in "…\.·")
+    # 字符集只含省略号/句点/间隔号（2026-12-15 审计：原 "…\.·" 在普通字符串里
+    # 含字面反斜杠，LaTeX 公式的反斜杠被误计为点号，抬高 dot_ratio 致假阳性）
+    d = sum(1 for ch in text if ch in "….·")
     return d / max(1, ns)
 
 
@@ -1841,7 +1848,7 @@ def _retry_loop_block(pipe, pixel_key, bd: dict, idx: int) -> bool:
         s = _entry_lines(t)
         if s > best_score:
             best_text, best_score = t, s
-    if best_text is not orig:
+    if best_text != orig:  # 值比较（is 比较在重试文本恰与原同值时误报替换）
         bd["vlm_results"][idx]["result"] = best_text
         return True
     return False
