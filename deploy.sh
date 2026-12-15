@@ -200,9 +200,13 @@ YML
                     )
                 fi
                 docker rm -f "$ROUTER_CONTAINER_NAME" >/dev/null 2>&1 || true
+                # ulimit 必须显式抬高：容器默认 nofile=1024 与 aiohttp 连接池
+                # limit=1024 顶格相等，高并发+远程慢请求积压时 fd 耗尽
+                # （2026-12-15 事故：9482 次 accept 失败，抬到 65536 根治）
                 docker run -d --name "$ROUTER_CONTAINER_NAME" \
                     --restart unless-stopped \
                     --network host \
+                    --ulimit nofile=65536:65536 \
                     -v "$ROUTER_CONFIG_DIR:/etc/vl-router:ro" \
                     "$ROUTER_IMAGE" >/dev/null
                 echo "[deploy] vl-router: 等待就绪..."

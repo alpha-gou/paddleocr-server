@@ -228,7 +228,14 @@ function banner(msg){
 }
 
 async function pollTasks(){
-  const data = await apiGet('/tasks?limit=200&offset=0');
+  // 筛选态向后端带 status/downloaded 参数请求（后端全量注册表过滤），
+  // 而非在本地最新200条里 filter——旧任务（如修复前的失败记录）会被
+  // 新任务挤出200条窗口导致"计数有、筛选空"（2026-12-15 bug）。
+  const f=S.filter;
+  let qs='limit=200&offset=0';
+  if(f==='pending_dl') qs+='&status=completed&downloaded=false';
+  else if(f && f!=='all') qs+='&status='+encodeURIComponent(f);
+  const data = await apiGet('/tasks?'+qs);
   S.tasks = data.tasks || [];
   S.total = data.total || 0;
   S.counts = data.counts || null;
@@ -466,8 +473,8 @@ function renderLive(){
 function filtered(){
   let list=S.tasks;
   const f=S.filter;
-  if(f==='pending_dl') list=list.filter(t=>t.status==='completed' && !t.downloaded);
-  else if(f!=='all') list=list.filter(t=>t.status===f);
+  // 状态筛选已由后端完成（pollTasks 带参请求）；此处仅保留搜索词过滤。
+  // pending_dl 的 downloaded 字段后端已按 download_count 过滤，无需再滤。
   const q=S.search.trim().toLowerCase();
   if(q) list=list.filter(t=>(t.task_id||'').toLowerCase().includes(q) || (t.filename||'').toLowerCase().includes(q));
   return list;
@@ -507,7 +514,8 @@ function renderTable(){
   if(S.page>=pages) S.page=pages-1;
   if(S.page<0) S.page=0;
   const slice=list.slice(S.page*PAGE_SIZE,(S.page+1)*PAGE_SIZE);
-  $('#table-info').textContent=`筛选 ${list.length} 条 · 全量 ${S.total} 条${S.total>S.tasks.length?`（已加载最新 ${S.tasks.length} 条）`:''}`;
+  const scope=(S.filter&&S.filter!=='all')?'筛选命中':'全量';
+  $('#table-info').textContent=`${scope} ${S.total} 条${S.total>S.tasks.length?`（已加载最新 ${S.tasks.length} 条）`:''}${S.search?` · 搜索匹配 ${list.length} 条`:''}`;
   $('#tbody').innerHTML = slice.length ? slice.map(rowHtml).join('') : `<tr><td colspan="9" class="empty">无匹配任务</td></tr>`;
   $('#pg-cur').textContent=`${S.page+1} / ${pages}`;
   $('#pg-prev').disabled = S.page<=0;
@@ -632,7 +640,7 @@ window.addEventListener('DOMContentLoaded',()=>{
     if(S.auto){ clearTimeout(tickTimer); tickTimer=setTimeout(tick,S.interval); }
   });
   $('#refresh-btn').addEventListener('click',restart);
-  $('#status-filter').addEventListener('change',e=>{ S.filter=e.target.value; S.page=0; renderTable(); });
+  $('#status-filter').addEventListener('change',async e=>{ S.filter=e.target.value; S.page=0; try{ await pollTasks(); }catch(err){} renderTable(); });
   $('#search').addEventListener('input',e=>{ S.search=e.target.value; S.page=0; renderTable(); });
   $('#pg-prev').addEventListener('click',()=>{ S.page--; renderTable(); });
   $('#pg-next').addEventListener('click',()=>{ S.page++; renderTable(); });

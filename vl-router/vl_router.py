@@ -133,6 +133,12 @@ class RoutingCfg:
     share_healthy_ratio: float = 1.0    # 远程p95 ≤ 本地×该值 = 健康，可上探
     share_recover_ratio: float = 1.5    # 劣化态解除阈值：远程p95 < 本地×该值才回 base
                                         # （recover~guard 之间为滞回带：保持现状防震荡）
+    # --- P1.1（2026-12-15）：窗口占用率护栏 + 绝对延迟上限 ---
+    # AIMD 缩窗是远程劣化的早期信号（快于 p95）；窗口快满时升份额只会制造
+    # split_capped 回流压堵本地。占用率>hold 停止上探，>cut 主动回落。
+    share_window_hold: float = 0.8      # 远程 inflight/window > 该值 → 份额冻结不上探
+    share_window_cut: float = 0.9       # > 该值 → 份额每周期 -step_up（泄压阀小则关阀门）
+    share_remote_p95_cap_ms: float = 8000.0  # 远程 p95 绝对上限：超过无条件降（防比值误判）
     ocr_health_url: str = "http://127.0.0.1:18806/health"
 
 
@@ -369,13 +375,17 @@ class SplitController:
         self._last_probe = 0.0
 
     def fixed_update(self, routing: "RoutingCfg", local_p95: float | None,
-                     remote_p95: float | None, now: float) -> None:
+                     remote_p95: float | None, now: float,
+                     remote_load_ratio: float | None = None) -> None:
         """P1：fixed 模式份额自适应（每 share_probe_interval_s 评估一次）。
 
         健康（远程p95 ≤ 本地×healthy_ratio）→ +step_up 上探至 share_max；
         劣化（远程p95 > 本地×guard）→ -step_down 且进入 degraded 态；
         degraded 态需远程p95 < 本地×recover_ratio 才解除（滞回防震荡）；
         任一侧 p95 缺失 → 保守回到 base 份额。
+        P1.1 护栏（优先于升降）：
+          - 远程 p95 > 绝对上限 → 视同劣化砍份额（防"本地也慢比值好看"误判）
+          - 窗口占用率 > cut → 每周期回落 step_up；> hold → 冻结不上探
         门控循环每 5s 调本函数，内部按周期节流；force_zero 不受影响。
         """
         base = routing.remote_share
@@ -393,16 +403,32 @@ class SplitController:
             self._degraded = False
             return
         ratio = remote_p95 / local_p95
-        if ratio > routing.split_latency_guard:
+        # P1.1：绝对延迟上限——远程太慢时无条件视同劣化（不看比值）
+        over_cap = remote_p95 > routing.share_remote_p95_cap_ms
+        if ratio > routing.split_latency_guard or over_cap:
             self._degraded = True
             new = max(base * 0.5, self.share - routing.share_step_down)
             if new != self.share:
-                LOG.info("split latency guard: remote/local=%.2f > %.1f "
+                LOG.info("split latency guard: remote/local=%.2f%s "
                          "-> share %.0f%%->%.0f%% (degraded)",
-                         ratio, routing.split_latency_guard, self.share, new)
+                         ratio, " (p95 cap)" if over_cap else "",
+                         self.share, new)
                 self.guard_cuts += 1
             self.share = new
             return
+        # P1.1：窗口占用率护栏——AIMD 缩窗/快满时限制份额（早于 p95 的信号）
+        if remote_load_ratio is not None:
+            if remote_load_ratio > routing.share_window_cut:
+                new = max(base, self.share - routing.share_step_up)
+                if new != self.share:
+                    LOG.info("split window guard: util=%.0f%% > %.0f%% "
+                             "-> share %.0f%%->%.0f%%",
+                             100 * remote_load_ratio, 100 * routing.share_window_cut,
+                             self.share, new)
+                self.share = new
+                return
+            if remote_load_ratio > routing.share_window_hold:
+                return                  # 冻结：不升不降，等窗口余量恢复
         if self._degraded:
             if ratio < routing.share_recover_ratio:
                 # 恢复到 recover 阈值以下（含健康区）→ 解除劣化态回 base；
@@ -984,8 +1010,11 @@ class Router:
                         # P1：份额自适应（含延迟护栏）；share_adaptive=false 恒守 base
                         rem_p95 = next((r.p95_ms for r in self.remotes.values()
                                         if r.cfg.enabled and r.p95_ms is not None), None)
+                        rem_rt = next((r for r in self.remotes.values()
+                                       if r.cfg.enabled), None)
+                        rem_util = rem_rt.load_ratio if rem_rt else None
                         self.split.fixed_update(cfg.routing, self.local.p95_ms,
-                                                rem_p95, now)
+                                                rem_p95, now, rem_util)
                         if self.split.gate != "active":
                             LOG.info("split fixed: gate passed, share -> %.0f%%",
                                      self.split.share)
