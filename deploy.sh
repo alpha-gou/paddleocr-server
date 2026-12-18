@@ -265,8 +265,12 @@ if [ -n "$CPU_LIMIT" ]; then
 fi
 
 echo "[deploy] 启动 $NAME (镜像 $IMAGE, 端口 $PORT, 内存 $MEM_LIMIT, CPU ${CPU_LIMIT:-不限制}) ..."
+# ulimit 必须抬到 65536：容器默认 nofile=1024，高并发 + 慢远程时 OCR→router 的
+# HTTP 连接池堆积会撑爆 fd 导致创建临时文件失败、整服务不可用（2026-12-18 故障：
+# 833 个 ESTABLISHED 连接占满 1024，fd 峰值约 800 量级，默认上限无余量）。
 docker run -d --name "$NAME" \
     --restart unless-stopped \
+    --ulimit nofile=65536:65536 \
     --env-file .env \
     -e PORT="$PORT" \
     -p "$PORT:$PORT" \
