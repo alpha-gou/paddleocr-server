@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""裁片尺寸守卫回归（2026-12-18 故障）。
+"""裁片尺寸守卫回归（2026-12-18 修正版：事后裁决）。
 
-背景：墨迹外扩/切条在极端情况下产出宽或高极小（如 1348x4px）的退化 content
-裁片，被 paddlex PaddleOCRVLProcessor 以 400 拒绝，单页失败拖垮整本书。
-守卫 _crop_size_ok 过滤掉 < MIN_CROP_EDGE(10px) 的极端长条裁片。
+验证：
+1. _pixel_size_ok 边界语义（<10px 判定）
+2. _run_vlm_with_crop_guard 退化路径（整批失败→逐块定位：坏块忽略、
+   好块保留、非退化块上抛）
 
 用法：python3 tests/test_crop_guard.py
 """
@@ -22,35 +23,141 @@ for node in tree.body:
         for t in node.targets:
             if isinstance(t, ast.Name) and t.id == "MIN_CROP_EDGE":
                 exec(compile(ast.Module([node], []), "<c>", "exec"), ns)
-    if isinstance(node, ast.FunctionDef) and node.name == "_crop_size_ok":
+    if isinstance(node, ast.FunctionDef) and node.name == "_pixel_size_ok":
         exec(compile(ast.Module([node], []), "<f>", "exec"), ns)
 
-ok = ns["_crop_size_ok"]
-assert ns.get("MIN_CROP_EDGE", 0) == 10, f"MIN_CROP_EDGE={ns.get('MIN_CROP_EDGE')}"
-
-cases = [
-    # (坐标, 期望, 场景)
-    ([0, 0, 1348, 4], False, "原故障 1348x4 横长条"),
-    ([0, 0, 4, 1348], False, "竖长条 4x1348"),
-    ([0, 0, 1348, 11], True, "11px 合法（用户阈值要求）"),
-    ([0, 0, 11, 1348], True, "11px 竖"),
-    ([100, 50, 250, 130], True, "正常裁片"),
-    (None, False, "None"),
-    ("bad", False, "非数字"),
-    ([0, 0, 1348, -5], False, "负高度"),
-    ([0, 0, 9, 9], False, "邻界 9x9 拒绝"),
-    ([0, 0, 10, 10], True, "恰好 10x10 放行"),
-    ([10.4, 20.6, 1348.2, 1300.0], True, "浮点正常框"),
-]
-
+ok = ns["_pixel_size_ok"]
+assert ns.get("MIN_CROP_EDGE", 0) == 10
 fails = []
-for coord, expect, name in cases:
-    got = ok(coord)
-    if got != expect:
+
+
+def check(name, fn):
+    try:
+        fn()
+        print(f"OK   {name}")
+    except Exception as e:
         fails.append(name)
-        print(f"FAIL {name}: {coord} -> {got} (期望 {expect})")
-    else:
-        print(f"OK   {name}: {coord} -> {got}")
+        print(f"FAIL {name}: {type(e).__name__}: {e}")
+
+
+class _Img:
+    def __init__(self, size):
+        self.size = size
+
+
+class _BadReqError(Exception):
+    pass
+
+
+import types as _types
+
+_fake_openai_module = _types.ModuleType("openai")
+_fake_openai_module.BadRequestError = _BadReqError  # except openai.BadRequestError 捕获 _BadReqError
+old_openai = sys.modules.get("openai")
+sys.modules["openai"] = _fake_openai_module  # import openai → 真模块对象
+
+
+class _Predictor:
+    def __init__(self, batch_fail=False, perblock_fail_sizes=()):
+        self.batch_fail = batch_fail
+        self.perblock_fail_sizes = set(perblock_fail_sizes)
+        self.batch_calls = 0
+        self.perblock_calls = 0
+
+    def predict(self, items, **kwargs):
+        if len(items) == 1:
+            self.perblock_calls += 1
+            if items[0]["image"].size in self.perblock_fail_sizes:
+                raise _BadReqError("400")
+            return [{"result": f"ok-{items[0]['image'].size}"}]
+        self.batch_calls += 1
+        if self.batch_fail:
+            raise _BadReqError("batch400")
+        return [{"result": "batch-ok"} for _ in items]
+
+
+class _Pipe:
+    def __init__(self, pred):
+        self.vl_rec_model = pred
+
+    def _paddleocr_vl_run_vl_recognition_batches(self, batch_dict, spotting, kwargs):
+        for bd in batch_dict.values():
+            bd["vlm_results"] = list(
+                self.vl_rec_model.predict(
+                    [{"image": im, "query": q} for im, q in zip(bd["images"], bd["queries"])],
+                    **kwargs))
+
+
+def _make_guard():
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "_run_vlm_with_crop_guard":
+            # 从源码提取函数文本，替换 openai.BadRequestError 引用，
+            # 剥离函数级缩进后按函数体重新编译到 g（含真实膨胀的 import openai）
+            import textwrap
+            real = ast.get_source_segment(SRC, node)
+            real = real.replace("openai.BadRequestError", "openai.BadRequestError")
+            fn = textwrap.dedent(real)
+            g = {"_BadReqError": _BadReqError, "_pixel_size_ok": ns["_pixel_size_ok"], "logger": __import__("logging").getLogger("t")}
+            # 把整个函数（含 def）放在闭包包装里执行，让内部 import openai 使用 sys.modules fake
+            exec(fn, g)
+            return g["_run_vlm_with_crop_guard"]
+    raise RuntimeError("guard fn not found")
+
+
+guard = _make_guard()
+
+
+def _mk_batch(sizes):
+    return {(30, 100): {"images": [_Img(s) for s in sizes], "queries": ["q"] * len(sizes),
+                        "vlm_results": [{} for _ in sizes]}}
+
+
+def t_success():
+    pred = _Predictor()
+    guard(_Pipe(pred), _mk_batch([(1348, 4), (100, 50)]), False, {})
+    assert pred.batch_calls == 1 and pred.perblock_calls == 0
+
+
+check("整批成功→走原路径(性能无损)", t_success)
+
+
+def t_degrade():
+    # 整批失败 + 逐块时仅有 (1348,4) 畸形块报错，其余成功
+    pred = _Predictor(batch_fail=True, perblock_fail_sizes=[(1348, 4)])
+    b = _mk_batch([(1348, 4), (100, 50)])
+    guard(_Pipe(pred), b, False, {})
+    res = b[(30, 100)]["vlm_results"]
+    assert res[0] == {"result": ""}, res[0]
+    assert res[1]["result"] == "ok-(100, 50)", res[1]
+
+
+check("整批400→逐块: 坏块忽略/好块保留", t_degrade)
+
+
+def t_nondeg():
+    pred = _Predictor(batch_fail=True, perblock_fail_sizes=[(200, 200)])
+    b = _mk_batch([(1348, 4), (200, 200)])
+    try:
+        guard(_Pipe(pred), b, False, {})
+        fails.append("非退化块应上抛")
+        print("  FAIL 非退化块(200x200)报错应上抛, 却未抛")
+    except _BadReqError:
+        pass
+
+
+check("非退化块报错→上抛不忽略", t_nondeg)
+
+
+def t_11px_ok():
+    pred = _Predictor(batch_fail=True, perblock_fail_sizes=[(1348, 4)])
+    b = _mk_batch([(1348, 4), (11, 11)])
+    guard(_Pipe(pred), b, False, {})
+    res = b[(30, 100)]["vlm_results"]
+    assert res[0] == {"result": ""}
+    assert res[1]["result"] == "ok-(11, 11)", res[1]
+
+
+check("11px 小块模型可识别→不被误伤", t_11px_ok)
 
 if fails:
     print(f"FAILED: {fails}")

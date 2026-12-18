@@ -1658,13 +1658,17 @@ def _strip_unterminated_dot_leaders(image_arr, box):
 # 进入 VLM。合法正文/公式裁片远大于此阈值，不影响正常识别。
 MIN_CROP_EDGE = 10
 
-def _crop_size_ok(coord) -> bool:
-    """裁片宽高均需 ≥ MIN_CROP_EDGE，拒绝退化长条（防 paddlex 400）。"""
+def _pixel_size_ok(px_size) -> bool:
+    """PIL 裁片尺寸守卫：宽和高均 ≥ MIN_CROP_EDGE（px_size=(w,h)）。
+
+    仅用于"模型已报 400 后"的事后裁决（2026-12-18 修正版）：模型能识别的
+    小裁片照常通过（不误伤），只有"模型报错 + 边确实过小"才忽略该退化块。
+    """
     try:
-        x1, y1, x2, y2 = [int(round(v)) for v in coord]
+        w, h = (int(v) for v in px_size)
     except (TypeError, ValueError):
         return False
-    return (x2 - x1) >= MIN_CROP_EDGE and (y2 - y1) >= MIN_CROP_EDGE
+    return w >= MIN_CROP_EDGE and h >= MIN_CROP_EDGE
 
 
 def _refine_layout_boxes(image_arr, boxes):
@@ -1688,13 +1692,6 @@ def _refine_layout_boxes(image_arr, boxes):
         if len(strips) > 1:
             split_groups.append({"parent_bbox": expanded, "child_bboxes": strips})
         for sub_coord in strips:
-            # 尺寸守卫：过滤极端长条退化裁片（宽或高 < 10px），防止 paddlex 400
-            if not _crop_size_ok(sub_coord):
-                logger.warning(
-                    f"[crop-guard] skip degenerate crop {sub_coord} "
-                    f"(edge < {MIN_CROP_EDGE}px) block={b.get('label')}"
-                )
-                continue
             nb = dict(b)
             nb["coordinate"] = sub_coord
             corners = _rect_corners(sub_coord)
@@ -1851,6 +1848,56 @@ def _is_dot_loop(text: str) -> bool:
     return _dot_ratio(text) > 0.5 and bool(_LOOP_DOT_RUN.search(text))
 
 
+def _run_vlm_with_crop_guard(pipe, batch_dict, has_spotting, vlm_kwargs):
+    """整批 VLM 识别 + 事后尺寸守卫（2026-12-18 修正版）。
+
+    正常路径：调 paddlex 原 batch 并发识别（性能无损）。
+    异常路径（任一块 400 等 BadRequestError）：退化到逐块重发，精确定位坏块；
+      坏块边 < MIN_CROP_EDGE 视为畸形退化块 → 置空结果忽略（模型已确诊报错，
+      不误伤能识别的正常块）；块不小仍报错 → 属真实异常，原样上抛。
+    """
+    import openai
+    try:
+        pipe._paddleocr_vl_run_vl_recognition_batches(
+            batch_dict, has_spotting, vlm_kwargs)
+        return
+    except openai.BadRequestError:
+        logger.warning(
+            "[crop-guard] batch VLM 400; degrade to per-block to locate bad crop")
+    except Exception:
+        # 非 BadRequestError（传输/超时等）不归因于裁片，保持批量失败
+        raise
+
+    # 退化路径：对每个 pixel 桶逐块识别；坏块占位、好块保留
+    for pixel_key, bd in batch_dict.items():
+        images = bd.get("images") or []
+        queries = bd.get("queries") or []
+        results = bd.get("vlm_results") or [{} for _ in images]
+        for idx, (img, query) in enumerate(zip(images, queries)):
+            base = dict(min_pixels=pixel_key[0], max_pixels=pixel_key[1],
+                        max_new_tokens=vlm_kwargs.get("max_new_tokens") or 4096)
+            try:
+                r = list(pipe.vl_rec_model.predict(
+                    [{"image": img, "query": query}], **base))[0]
+                results[idx] = r
+            except openai.BadRequestError as e:
+                try:
+                    px = img.size
+                except AttributeError:
+                    px = (0, 0)
+                if not _pixel_size_ok(px):
+                    # 模型报错 + 边确实过小 → 退化块，忽略（空占位保持索引对齐）
+                    logger.warning(
+                        f"[crop-guard] ignore degenerate crop size={px!s} "
+                        f"idx={idx} pixel={pixel_key}: {str(e)[:120]}")
+                    results[idx] = {"result": ""}
+                    continue
+                raise
+            except Exception:
+                raise
+        bd["vlm_results"] = results
+
+
 def _retry_loop_block(pipe, pixel_key, bd: dict, idx: int) -> bool:
     """对确诊病态块重采样两次，保留最优（含原输出）。返回是否替换。"""
     image = bd["images"][idx]
@@ -1893,8 +1940,7 @@ def _stage_vlm_and_assemble(pipe, blocks, vlm_entries, has_spotting, drop_figure
     vlm_kwargs = {"repetition_penalty": None, "temperature": None, "top_p": None,
                   "min_pixels": None, "max_pixels": None,
                   "max_new_tokens": VLM_MAX_NEW_TOKENS}
-    pipe._paddleocr_vl_run_vl_recognition_batches(
-        batch_dict, _has_spot, vlm_kwargs)
+    _run_vlm_with_crop_guard(pipe, batch_dict, _has_spot, vlm_kwargs)
     # 2b. 死循环检测（点线/递增编号/重复短语，全块类型）+ 单块重试
     # （健康块 no-op；替换发生在组装消费 vlm_results 前；输入已经过 refine/切条）
     if VLM_LOOP_RETRY:
