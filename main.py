@@ -1652,6 +1652,21 @@ def _strip_unterminated_dot_leaders(image_arr, box):
             region[ly0:ly1, cut_x:] = 255
 
 
+# 裁片尺寸守卫阈值（2026-12-18 故障）：墨迹外扩/切条在极端情况下可能产出
+# 宽或高极小（如 1348×4px）的退化 content 裁片，被 paddlex PaddleOCRVLProcessor
+# 以 400 拒绝，单页失败拖垮整本书。此处过滤掉极端长条裁片（<10px）避免其
+# 进入 VLM。合法正文/公式裁片远大于此阈值，不影响正常识别。
+MIN_CROP_EDGE = 10
+
+def _crop_size_ok(coord) -> bool:
+    """裁片宽高均需 ≥ MIN_CROP_EDGE，拒绝退化长条（防 paddlex 400）。"""
+    try:
+        x1, y1, x2, y2 = [int(round(v)) for v in coord]
+    except (TypeError, ValueError):
+        return False
+    return (x2 - x1) >= MIN_CROP_EDGE and (y2 - y1) >= MIN_CROP_EDGE
+
+
 def _refine_layout_boxes(image_arr, boxes):
     # 空白页/零检测框页：paddlex LayoutAnalysisProcess.apply 返回 np.array([])
     # 而非 list；numpy>=2.2 对空数组布尔判断抛 ValueError（2026-12-14 事故，
@@ -1673,6 +1688,13 @@ def _refine_layout_boxes(image_arr, boxes):
         if len(strips) > 1:
             split_groups.append({"parent_bbox": expanded, "child_bboxes": strips})
         for sub_coord in strips:
+            # 尺寸守卫：过滤极端长条退化裁片（宽或高 < 10px），防止 paddlex 400
+            if not _crop_size_ok(sub_coord):
+                logger.warning(
+                    f"[crop-guard] skip degenerate crop {sub_coord} "
+                    f"(edge < {MIN_CROP_EDGE}px) block={b.get('label')}"
+                )
+                continue
             nb = dict(b)
             nb["coordinate"] = sub_coord
             corners = _rect_corners(sub_coord)
